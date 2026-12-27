@@ -37,10 +37,7 @@ engine = create_engine("postgresql://postgres:chronicle123@localhost:5432/chroni
 
 
 class PlaythroughRequest(BaseModel):
-    place: str = Field(min_length=1, max_length=80)
     year: int = Field(ge=1200, le=1946)
-    role: str = Field(min_length=1, max_length=80)
-    name: str | None = Field(default=None, max_length=60)
 
 
 def extract_json(raw: str) -> dict:
@@ -70,11 +67,17 @@ DAILY_LIMIT_MESSAGE = (
 )
 NO_CREDIT_MESSAGE = "The OpenRouter account has no credit left for this model. Add credit on OpenRouter, or remove LLM_MODELS from .env to use the free models."
 
-MIN_AGE, MAX_START_AGE = 16, 50
 # Every story ends at Indian independence.
 INDEPENDENCE = date(1947, 8, 15)
 INDEPENDENCE_TITLE = "Independence of India"
-INDEPENDENCE_MESSAGE = "India became independent on 15 August 1947. Your story ends here."
+# The chronicle may only reach independence from here: earlier, the AI must find the events in between
+INDEPENDENCE_FROM = date(1946, 1, 1)
+
+
+def max_gap_years(current: date) -> int:
+    """Longest jump allowed to the next event: events are sparser in the record before 1700."""
+    return 30 if current.year < 1700 else 15
+INDEPENDENCE_MESSAGE = "India became independent on 15 August 1947. The chronicle ends here."
 
 
 def public_state(state: dict) -> dict:
@@ -148,55 +151,18 @@ def ask_llm(prompt: str, max_tokens: int, tries: int = 6, validate=None) -> dict
 
 @app.post("/playthroughs")
 def create_playthrough(data: PlaythroughRequest):
-    player_name = (data.name or "").strip()
-    named = f'named "{player_name}" ' if player_name else ""
-    prompt = (
-        f"Create a fictional character {named}living in {data.place}, India in the year {data.year}, "
-        f"working as a {data.role}. Respond with ONLY a compact one-line JSON object with exactly "
-        f"these fields: name, age (number), occupation, location, personality_traits (list of 3 "
-        f"single words). No extra text, just the JSON."
-    )
-    def valid_character(c: dict) -> dict:
-        if player_name:
-            c["name"] = player_name  # the player's own name, whatever the model wrote
-        if not str(c.get("name") or "").strip():
-            raise BadReply("character has no name")
-        traits = c.get("personality_traits")
-        if not isinstance(traits, list) or not traits:
-            raise BadReply("character has no personality_traits list")
-        try:
-            c["age"] = int(c.get("age"))
-        except (TypeError, ValueError):
-            raise BadReply("character age is not a number")
-        # Keep starting ages sensible so there is a life left to play
-        c["age"] = min(MAX_START_AGE, max(MIN_AGE, c["age"]))
-        c.setdefault("occupation", data.role)
-        c.setdefault("location", data.place)
-        return c
-
-    character_state = ask_llm(prompt, max_tokens=800, validate=valid_character)
-
+    """Start a chronicle at a year. No character: each event is told through the people it happened to."""
     with engine.connect() as connection:
-        result = connection.execute(
+        new_id = connection.execute(
             text("""
                 INSERT INTO playthroughs (place, region, start_year, role, character_state, current_game_date, seed)
-                VALUES (:place, :region, :start_year, :role, :character_state, :current_game_date, :seed)
+                VALUES ('India', 'India', :start_year, 'chronicle', '{}', :current_game_date, 0)
                 RETURNING id
             """),
-            {
-                "place": data.place,
-                "region": "India",
-                "start_year": data.year,
-                "role": data.role,
-                "character_state": json.dumps(character_state),
-                "current_game_date": f"{data.year}-01-01",
-                "seed": 12345,
-            },
-        )
+            {"start_year": data.year, "current_game_date": f"{data.year}-01-01"},
+        ).scalar()
         connection.commit()
-        new_id = result.fetchone()[0]
-
-    return {"playthrough_id": new_id, "region": "India", "character_state": public_state(character_state)}
+    return {"playthrough_id": new_id, "start_year": data.year}
 
 
 @app.get("/test-db")
@@ -247,9 +213,54 @@ def get_events():
     ]
 
 
+def on_map(lat, lng) -> bool:
+    """South Asia only: places elsewhere (London, Lisbon) are shown without a location."""
+    return lat is not None and 5 <= lat <= 38 and 60 <= lng <= 98
+
+
+def parse_coords(r: dict, lat_key: str = "lat", lng_key: str = "lng"):
+    try:
+        lat, lng = float(r.get(lat_key)), float(r.get(lng_key))
+    except (TypeError, ValueError):
+        return None, None
+    return (lat, lng) if on_map(lat, lng) else (None, None)
+
+
+def parse_people(r: dict) -> dict:
+    """The people-centred parts of a reply: headline, voice and the other places affected. All optional."""
+    voice = r.get("voice") if isinstance(r.get("voice"), dict) else {}
+    elsewhere = []
+    for e in r.get("elsewhere") or []:
+        if not isinstance(e, dict) or not str(e.get("place") or "").strip() or not str(e.get("text") or "").strip():
+            continue
+        lat, lng = parse_coords(e)
+        elsewhere.append({"place": str(e["place"]).strip(), "text": str(e["text"]).strip(), "lat": lat, "lng": lng})
+    return {
+        "headline": str(r.get("headline") or "").strip() or None,
+        "voice": str(voice.get("quote") or "").strip().strip('"') or None,
+        "voice_who": str(voice.get("who") or "").strip() or None,
+        "elsewhere": elsewhere[:2],
+    }
+
+
+PEOPLE_INSTRUCTIONS = (
+    "Write about what the event did to the ORDINARY PEOPLE of {place}: traders, artisans, farmers, labourers, "
+    "boatmen, women, children. Prices, food, work, homes, fear, people fleeing or arriving, who lost and who "
+    "gained. Rulers and generals stay in the background. Keep the history accurate: remember who actually ruled "
+    "the place at that time, and do not invent events or effects that did not happen.\n"
+    "- headline: what it meant for the people there, 3-9 words, NOT the event's name "
+    "(e.g. \"Surat's markets stood empty for weeks\")\n"
+    "- narrative: 3-5 sentences, plain and concrete, third person\n"
+    "- voice: one short first-person line (max 25 words) that an ordinary person there might have said, and who "
+    "they were (e.g. \"a dyer in Surat\"); no names\n"
+    "- elsewhere: 0-2 other places in South Asia the event affected, each with lat, lng and one sentence on what "
+    "happened to the people there\n"
+)
+
+
 @app.post("/playthroughs/{playthrough_id}/advance")
 def advance_playthrough(playthrough_id: str):
-    # 1. Load the playthrough and the titles of events already used
+    # 1. Load the chronicle and the events already told
     with engine.connect() as connection:
         row = connection.execute(
             text("SELECT * FROM playthroughs WHERE id = :id"),
@@ -257,52 +268,52 @@ def advance_playthrough(playthrough_id: str):
         ).fetchone()
 
         if row is None:
-            raise HTTPException(status_code=404, detail="Playthrough not found")
+            raise HTTPException(status_code=404, detail="Chronicle not found")
 
         past_rows = connection.execute(
-            text("SELECT event_title FROM entries WHERE playthrough_id = :id AND event_title IS NOT NULL ORDER BY id"),
+            text("""SELECT event_title, event_place FROM entries
+                    WHERE playthrough_id = :id AND event_title IS NOT NULL ORDER BY id"""),
             {"id": playthrough_id},
         ).fetchall()
 
     current_date = row.current_game_date
-    past_titles = [r.event_title for r in past_rows]
-
-    state = row.character_state
-    if isinstance(state, str):
-        state = json.loads(state)
-    character_name = state.get("name", "the character")
-
     if current_date >= INDEPENDENCE:
         return {"finished": True, "message": INDEPENDENCE_MESSAGE}
 
+    past_titles = [r.event_title for r in past_rows]
+    recent_places = ", ".join(r.event_place for r in past_rows[-3:] if r.event_place) or "none yet"
 
-    # 2. Ask the LLM for the next event AND the diary entry in one call
+    # 2. One call: the next real event, and what it did to the people where it happened
     already = "; ".join(past_titles) if past_titles else "none yet"
     prompt = (
-        f"A fictional character named {character_name}, a {row.role} living in {row.place}, India, "
-        f"is living through history. The current date is {current_date}.\n\n"
-        f"Pick the NEXT major, well-documented event in Indian history that happens AFTER {current_date} "
-        f"and no later than {INDEPENDENCE} (Indian independence, where this story ends). "
-        f"If nothing major is left before then, pick Indian independence itself, dated {INDEPENDENCE}. "
-        f"It should be relevant to Indian history overall. "
-        f"Do not repeat any of these events already used: {already}.\n\n"
-        f"Then write a short first-person diary entry (2-4 sentences) as {character_name}, "
-        f"experiencing or hearing about that event. Only use real, well-known facts; do not invent facts.\n\n"
-        f"Also give the city or town where the event mainly took place, with its approximate latitude and longitude.\n\n"
-        f'Reply with ONLY a JSON object: {{"event_title": "...", "event_date": "YYYY-MM-DD", "narrative": "...", '
-        f'"event_place": "...", "event_lat": 0.0, "event_lng": 0.0}}\n'
-        f'If there is no further well-documented event, reply with {{"event_title": "FINISHED"}}.'
+        f"You are writing a people's history of India, one event at a time. The current date is {current_date}.\n\n"
+        f"STEP 1. Pick the NEXT major, well-documented event in Indian history that happens AFTER {current_date} "
+        f"(in {current_date.year} or later: everything before that has already been told) and no later than "
+        f"{INDEPENDENCE} (Indian independence, where this chronicle ends), and within {max_gap_years(current_date)} "
+        f"years of {current_date.year}: the very next turning point, not a later one. "
+        f"Do not repeat any of these events: {already}. "
+        f"Vary the regions of India; the last events were in: {recent_places}. Give its exact date and the city or "
+        f"town in South Asia where it mainly happened, with approximate latitude and longitude.\n\n"
+        f"STEP 2. " + PEOPLE_INSTRUCTIONS.format(place="that place") + "\n"
+        f'Reply with ONLY a JSON object: {{"event_title": "...", "event_date": "YYYY-MM-DD", "event_place": "...", '
+        f'"event_lat": 0.0, "event_lng": 0.0, "headline": "...", "narrative": "...", '
+        f'"voice": {{"quote": "...", "who": "..."}}, "elsewhere": [{{"place": "...", "lat": 0.0, "lng": 0.0, "text": "..."}}]}}\n'
+        f'Only if the date is already in 1946 or 1947 and nothing is left before independence, reply with '
+        f'{{"event_title": "FINISHED"}}.'
     )
 
     used = {t.strip().lower() for t in past_titles}
 
     def valid_event(r: dict) -> dict:
         title = str(r.get("event_title", "")).strip()
+        too_early = current_date < INDEPENDENCE_FROM
         if title.upper() == "FINISHED":
+            if too_early:
+                raise BadReply(f"said FINISHED in {current_date.year}, decades of events are left")
             return {"finished": True}
         narrative = str(r.get("narrative", "")).strip()
         if not title or not narrative:
-            raise BadReply("reply was missing the title or the diary entry")
+            raise BadReply("reply was missing the event or the narrative")
         if title.lower() in used:
             raise BadReply(f"repeated an event already used: {title}")
         try:
@@ -313,48 +324,45 @@ def advance_playthrough(playthrough_id: str):
             raise BadReply(f"date {new_date} is after independence ({INDEPENDENCE})")
         if new_date <= current_date:
             raise BadReply(f"date {new_date} is not after {current_date}")
-
-        # Location is optional: the frontend map copes when it is missing
+        if new_date == INDEPENDENCE and too_early:
+            raise BadReply(f"jumped to independence from {current_date.year}, skipping the events in between")
+        if new_date.year - current_date.year > max_gap_years(current_date) and new_date != INDEPENDENCE:
+            raise BadReply(f"jumped from {current_date.year} to {new_date.year}, skipping the events in between")
+        lat, lng = parse_coords(r, "event_lat", "event_lng")
         place = str(r.get("event_place") or "").strip() or None
-        try:
-            lat, lng = float(r.get("event_lat")), float(r.get("event_lng"))
-            if not (-90 <= lat <= 90 and -180 <= lng <= 180):
-                raise ValueError
-        except (TypeError, ValueError):
-            lat = lng = None
+        if lat is None:
+            place = None  # off the map or missing: shown without a location
         return {"finished": False, "title": title, "narrative": narrative, "new_date": new_date,
-                "place": place, "lat": lat, "lng": lng}
+                "place": place, "lat": lat, "lng": lng, **parse_people(r)}
 
     result = ask_llm(prompt, max_tokens=3000, validate=valid_event)
 
-    # 3. History always ends with independence.
-    if result["finished"]:
-        # The AI ran out of events: jump straight to independence
-        result = {"finished": False, "title": INDEPENDENCE_TITLE, "narrative": None, "new_date": INDEPENDENCE,
-                  "place": "Delhi", "lat": 28.61, "lng": 77.21}
-    if result["new_date"] == INDEPENDENCE:
-        # Same title and place every time, so the last event looks the same in every story
-        result.update(title=INDEPENDENCE_TITLE, place="Delhi", lat=28.61, lng=77.21)
-        if not result["narrative"]:
-            result["narrative"] = independence_entry(character_name, row.role, row.place)
+    # 3. History always ends with independence, told the same way every time
+    if result["finished"] or result["new_date"] == INDEPENDENCE:
+        result = independence_entry()
 
-    title, narrative, new_date = result["title"], result["narrative"], result["new_date"]
-    place, lat, lng = result["place"], result["lat"], result["lng"]
-
-    # 5. Save the entry and move the character forward in time
+    # 4. Save the entry and move the chronicle forward
+    new_date = result["new_date"]
     with engine.connect() as connection:
         connection.execute(
             text("""
-                INSERT INTO entries (playthrough_id, date_range_start, date_range_end, narrative, events_referenced, event_title)
-                VALUES (:playthrough_id, :start, :end, :narrative, :event_ids, :event_title)
+                INSERT INTO entries (playthrough_id, date_range_start, date_range_end, narrative, events_referenced,
+                                     event_title, event_place, headline, voice, voice_who, elsewhere)
+                VALUES (:playthrough_id, :start, :end, :narrative, :event_ids,
+                        :event_title, :event_place, :headline, :voice, :voice_who, :elsewhere)
             """),
             {
                 "playthrough_id": playthrough_id,
                 "start": current_date,
                 "end": new_date,
-                "narrative": narrative,
+                "narrative": result["narrative"],
                 "event_ids": [],
-                "event_title": title,
+                "event_title": result["title"],
+                "event_place": result["place"],
+                "headline": result["headline"],
+                "voice": result["voice"],
+                "voice_who": result["voice_who"],
+                "elsewhere": json.dumps(result["elsewhere"]),
             },
         )
         connection.execute(
@@ -363,37 +371,64 @@ def advance_playthrough(playthrough_id: str):
         )
         connection.commit()
 
+    final = new_date == INDEPENDENCE
     return {
         "finished": False,
-        "event_title": title,
-        "narrative": narrative,
+        "event_title": result["title"],
         "new_date": str(new_date),
-        "event_place": place,
-        "event_lat": lat,
-        "event_lng": lng,
-        # Independence is the last event: tell the frontend so it can end the story straight away
-        "final": new_date == INDEPENDENCE,
-        "message": INDEPENDENCE_MESSAGE if new_date == INDEPENDENCE else None,
+        "event_place": result["place"],
+        "event_lat": result["lat"],
+        "event_lng": result["lng"],
+        "headline": result["headline"],
+        "narrative": result["narrative"],
+        "voice": result["voice"],
+        "voice_who": result["voice_who"],
+        "elsewhere": result["elsewhere"],
+        # Independence is the last event: tell the frontend so it can end the chronicle straight away
+        "final": final,
+        "message": INDEPENDENCE_MESSAGE if final else None,
     }
 
 
-def independence_entry(name: str, role: str, place: str) -> str:
-    """The diary entry for 15 August 1947, when the AI did not write one."""
+INDEPENDENCE_FALLBACK = {
+    "headline": "Delhi celebrated while families waited for news",
+    "narrative": (
+        "At midnight crowds filled the streets of Delhi to hear that India was free, and the next day people "
+        "gathered in their thousands to see the flag raised at the Red Fort. Shopkeepers handed out sweets and "
+        "children waved paper flags. But many families in the city had relatives across the new border, and "
+        "trains from Punjab were already arriving full of people who had lost everything."
+    ),
+    "voice": "We danced all night. In the morning my father sat by the radio, waiting for news of his brother in Lahore.",
+    "voice_who": "a schoolgirl in Delhi",
+    "elsewhere": [
+        {"place": "Lahore", "lat": 31.55, "lng": 74.34,
+         "text": "Hindu and Sikh families left their homes for India while violence spread through the city."},
+        {"place": "Calcutta", "lat": 22.57, "lng": 88.36,
+         "text": "The city celebrated quietly, still shaken by the riots of the year before."},
+    ],
+}
+
+
+def independence_entry() -> dict:
+    """The last entry: 15 August 1947 in Delhi, through the eyes of its people."""
     prompt = (
-        f"{name}, a {role} in {place}, India, hears that India has become independent "
-        f"at midnight on 15 August 1947. Write their diary entry for that day, first person, 2-4 sentences, "
-        f"using only well-known facts (Nehru's 'tryst with destiny' speech, the new flag, the joy, and the "
-        f"grief of Partition). Reply with ONLY a JSON object: {{\"narrative\": \"...\"}}"
+        "On 15 August 1947 India became independent. " + PEOPLE_INSTRUCTIONS.format(place="Delhi") +
+        "Use only well-known facts (Nehru's 'tryst with destiny' speech at midnight, the flag raised at the Red Fort, "
+        "the celebrations, and the grief and fear of Partition). "
+        'Reply with ONLY a JSON object: {"headline": "...", "narrative": "...", '
+        '"voice": {"quote": "...", "who": "..."}, "elsewhere": [{"place": "...", "lat": 0.0, "lng": 0.0, "text": "..."}]}'
     )
 
-    def valid(r: dict) -> str:
-        text_ = str(r.get("narrative", "")).strip()
-        if not text_:
+    def valid(r: dict) -> dict:
+        narrative = str(r.get("narrative", "")).strip()
+        if not narrative:
             raise BadReply("empty independence entry")
-        return text_
+        return {"narrative": narrative, **parse_people(r)}
 
     try:
-        return ask_llm(prompt, max_tokens=1500, validate=valid)
+        people = ask_llm(prompt, max_tokens=2000, validate=valid)
     except HTTPException:
-        return (f"At midnight the radio said we are free. People in {place} are lighting lamps and singing, "
-                f"but there is fear in the news from Punjab and Bengal too. I never thought I would see this day.")
+        people = INDEPENDENCE_FALLBACK
+    return {"title": INDEPENDENCE_TITLE, "new_date": INDEPENDENCE, "place": "Delhi", "lat": 28.61, "lng": 77.21,
+            "headline": people["headline"] or INDEPENDENCE_FALLBACK["headline"], "narrative": people["narrative"],
+            "voice": people["voice"], "voice_who": people["voice_who"], "elsewhere": people["elsewhere"]}

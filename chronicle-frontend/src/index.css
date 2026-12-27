@@ -53,16 +53,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--home); outl
 .map .rivers path { fill: none; stroke: #9fb3c8; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; opacity: .8; }
 .city .pt { fill: var(--ink); }
 .city text { font-family: var(--mono); fill: var(--dim); user-select: none; }
-.city.home .pt { fill: var(--home); }
-.city.home text { fill: var(--home); font-weight: 500; }
-.city.pickable { cursor: pointer; }
-.city.pickable text { fill: var(--ink); }
-.city.pickable .hit { fill: transparent; cursor: pointer; }
 .city.minor text { opacity: 0; transition: opacity .15s; pointer-events: none; }
 .city.minor:hover text { opacity: 1; }
-.city.pickable:hover .pt { fill: var(--home); }
-.city.pickable:hover text { fill: var(--home); }
-.home-halo { fill: none; stroke: var(--home); stroke-width: 1; opacity: .35; }
 
 .ev-pt { fill: var(--event); }
 .past-pt { fill: var(--event); opacity: .35; }
@@ -87,7 +79,6 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--home); outl
 .panel-top b { color: var(--ink); font-weight: 500; }
 .panel-actions { display: flex; align-items: center; gap: 14px; }
 .tag { color: var(--event); border: 1px solid currentColor; border-radius: 4px; padding: 1px 5px; }
-.traits { margin: 6px 0 0; color: var(--dim); font-size: 14px; }
 
 .link {
   background: none; border: none; padding: 0; cursor: pointer;
@@ -116,7 +107,6 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--home); outl
   display: flex; justify-content: space-between; align-items: flex-start; gap: 14px;
 }
 .error-box .link { color: #9a3412; white-space: nowrap; font-weight: 600; }
-.hint { color: var(--dim); font-size: 14px; margin: 14px 0 0; }
 .lede { color: var(--dim); font-size: 17px; line-height: 1.5; max-width: 400px; margin: 12px 0 0; }
 
 /* setup */
@@ -129,25 +119,12 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--home); outl
   width: 100%; padding: 4px 0; outline: none;
 }
 .field input:focus { border-color: var(--home); }
-.homes { display: flex; flex-wrap: wrap; gap: 8px; }
-.home-chip {
-  font-family: var(--serif); font-size: 20px;
-  background: transparent; color: var(--ink);
-  border: 1px solid #00000026; border-radius: 99px;
-  padding: 7px 16px; cursor: pointer;
-  transition: background .15s, color .15s, border-color .15s;
-}
-.home-chip:hover { border-color: var(--home); color: var(--home); }
-.home-chip.on { background: var(--home); border-color: var(--home); color: #fff; }
 .setup .btn { margin-top: 32px; width: 100%; }
 
 /* diary card */
 .card { animation: in .5s ease both; }
 @keyframes in { from { opacity: 0; transform: translateY(8px); } }
-.lag { margin-top: 40px; display: flex; align-items: baseline; gap: 14px; }
-.lag .n { font-family: var(--serif); font-size: 96px; line-height: .9; color: var(--event); }
-.lag .l { font-size: 15px; color: var(--dim); max-width: 200px; line-height: 1.35; }
-.when { margin-top: 18px; color: var(--dim); line-height: 1.7; }
+.when { margin-top: 40px; color: var(--dim); line-height: 1.7; }
 .when b { color: var(--ink); font-weight: 500; }
 .card h1 { font-family: var(--serif); font-weight: 400; font-size: 40px; line-height: 1.05; letter-spacing: -.01em; margin: 14px 0 0; }
 .narr { font-size: 19px; line-height: 1.55; margin: 22px 0 0; padding-left: 16px; border-left: 2px solid var(--home); }
@@ -170,15 +147,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--home); outl
   .map-col { position: relative; height: 56vh; border-right: 0; border-bottom: 1px solid var(--line); }
   .panel { min-height: auto; padding: 22px 20px 28px; }
   .setup h1 { font-size: 38px; margin-top: 24px; }
-  .lag .n { font-size: 72px; }
   .card h1 { font-size: 32px; }
 }
 
-/* the randomly chosen life under the name field */
-.life { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; color: var(--dim); }
-.life > span:first-child { color: var(--ink); }
-.life-actions { display: flex; gap: 14px; }
-.life-edit .field:first-child { margin-top: 18px; }
 
 /* "or try a sample life" under the Begin button */
 .or { display: flex; align-items: center; gap: 14px; margin: 26px 0 14px; color: var(--dim); font-size: 10px; letter-spacing: .12em; }
@@ -193,3 +164,18 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--home); outl
 .sample:hover { border-color: var(--ink); }
 .sample-arrow { color: var(--dim); transition: transform .2s, color .2s; }
 .sample:hover .sample-arrow { transform: translateX(3px); color: var(--ink); }
+
+
+/* a turning point, told through the people it happened to */
+.event-name { margin-top: 4px; color: var(--event); font-size: 15px; font-weight: 500; }
+.voice { margin: 26px 0 0; padding: 16px 18px; background: #ffffff80; border-radius: 12px; }
+.voice p { margin: 0; font-family: var(--serif); font-size: 21px; line-height: 1.35; }
+.voice .mono { display: block; margin-top: 10px; color: var(--dim); }
+.elsewhere { margin-top: 26px; }
+.elsewhere > .mono { display: block; color: var(--dim); margin-bottom: 6px; }
+.elsewhere p { margin: 8px 0 0; font-size: 15px; line-height: 1.5; color: var(--dim); max-width: 540px; }
+.elsewhere b { color: var(--home); font-weight: 500; margin-right: 4px; }
+.field > .field-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.city .hit { fill: transparent; }
+.city.now text { fill: var(--ink); font-weight: 500; }
+.spread-pt { fill: var(--home); }

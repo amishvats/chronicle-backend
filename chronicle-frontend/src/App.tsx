@@ -1,69 +1,60 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import MapView, { type MapEvent } from './MapView'
-import { CITIES, MAX_YEAR, MIN_YEAR, ROLES, START_YEARS, distanceKm, findPlace, locate, newsDays, pick, placesIn } from './geo'
+import { MAX_YEAR, MIN_YEAR, START_YEARS, locate, pick } from './geo'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
-interface Character {
-  name: string
-  age: number
-  occupation: string
-  location: string
-  personality_traits: string[]
+/** Another place an event reached, and what happened to the people there. */
+interface Elsewhere {
+  place: string
+  text: string
+  lat?: number | null
+  lng?: number | null
 }
 
 interface Entry {
   event_title: string
-  narrative: string
   new_date: string
   event_place?: string | null
   event_lat?: number | null
   event_lng?: number | null
+  /** What it meant for the people there: the big line on the card. */
+  headline?: string | null
+  narrative: string
+  /** One line an ordinary person there might have said, and who they were. */
+  voice?: string | null
+  voice_who?: string | null
+  elsewhere?: Elsewhere[]
 }
 
-const DEMO_CHARACTER: Character = {
-  name: 'Rustam Khan',
-  age: 34,
-  occupation: 'Merchant',
-  location: 'Agra',
-  personality_traits: ['Cautious', 'Curious', 'Ambitious'],
-}
+const DEMO_START = 1556
 
 const DEMO_ENTRIES: Entry[] = [
   {
     event_title: 'Second Battle of Panipat',
     new_date: '1556-11-05',
     event_place: 'Panipat',
+    headline: "Panipat's villages were stripped bare",
     narrative:
-      'The winds carried the sound of drums from the north for days before any rider came. Now it is certain: the young emperor has won. I am keeping my silk locked away until the dust settles.',
-  },
-  {
-    event_title: 'Akbar takes charge of the empire',
-    new_date: '1560-03-15',
-    event_place: 'Delhi',
-    narrative:
-      'The court has changed hands, and the bazaar speaks of nothing else. A new ruler means new taxes or new opportunities. I have sent my nephew to Delhi to listen.',
+      'Two great armies camped around Panipat for days before the battle, and both had to be fed. Soldiers took grain, cattle and fodder from the villages, and farmers watched their winter stores disappear. After Hemu fell and his army broke, the fields were left trampled, and many families went to relatives in other villages until spring.',
+    voice: 'One army took my bullocks and the other took my brother. Who will plough these fields now?',
+    voice_who: 'a farmer near Panipat',
+    elsewhere: [
+      { place: 'Delhi', text: 'The city opened its gates to Akbar, and traders who had paid taxes to Hemu waited to see what the new rulers would demand.' },
+    ],
   },
   {
     event_title: 'Fall of Chittor',
     new_date: '1568-02-23',
     event_place: 'Chittor',
+    headline: 'Thousands of ordinary people died inside the fort',
     narrative:
-      'It took the news nearly two weeks to cross Rajputana. Some call it glory, others weep openly in the lanes. I pray my caravans stay clear.',
-  },
-  {
-    event_title: 'Fatehpur Sikri begins to rise',
-    new_date: '1571-06-01',
-    event_place: 'Fatehpur Sikri',
-    narrative:
-      'This news I did not need a rider for. Masons pass my shop each morning, red dust on their feet. Stone is suddenly worth more than silk.',
-  },
-  {
-    event_title: 'Surat surrenders to Akbar',
-    new_date: '1573-02-26',
-    event_place: 'Surat',
-    narrative:
-      'The port has opened its gates after a long siege. If the sea road to Surat is now the emperor\'s, my cloth can reach the ships without paying three different lords on the way. I have written to my agent to buy pepper.',
+      "Thousands of villagers from the countryside had taken shelter inside Chittor's fort when Akbar's army arrived. After a siege of four months the walls were breached; the women of the fort performed jauhar, and the men went out to fight to the end. Angered by the long resistance, Akbar ordered a massacre in which many thousands of ordinary people died, and the fort city was left almost empty.",
+    voice: 'My mother sent me down the hill with the goats the night before. I did not understand why she was crying.',
+    voice_who: 'a herder boy from a village below the fort',
+    elsewhere: [
+      { place: 'Udaipur', text: 'Rana Udai Singh, who had left before the siege, built up his new capital in the hills, and families who escaped Chittor settled there.' },
+    ],
   },
   {
     event_title: 'Battle of Haldighati',
@@ -71,13 +62,62 @@ const DEMO_ENTRIES: Entry[] = [
     event_place: 'Haldighati',
     event_lat: 24.89,
     event_lng: 73.7,
+    headline: 'Hill villages hid their grain and their sons',
     narrative:
-      'A rider says the imperial army met the Rana of Mewar in a narrow pass in the hills. The field was won, but the Rana escaped into the forest. Nobody in the bazaar believes this war is over.',
+      "The battle was fought in a narrow pass near the village of Haldighati, and for years afterwards Mughal armies hunted Maharana Pratap through the Aravalli hills. Villagers were caught in between: Mughal patrols demanded food, while Pratap's men asked them to leave their fields unsown rather than feed the enemy. Many families moved deeper into the forests and lived on what they could gather.",
+    voice: 'If we feed the soldiers, the Rana calls us traitors. If we refuse, the soldiers take it anyway.',
+    voice_who: 'a Bhil farmer in the Aravallis',
+    elsewhere: [
+      { place: 'Agra', text: "Man Singh returned to Akbar's court with news of a victory, but Pratap had escaped, and the war in Mewar went on." },
+    ],
+  },
+  {
+    event_title: 'Shivaji raids Surat',
+    new_date: '1664-01-05',
+    event_place: 'Surat',
+    headline: "Surat's markets stood empty for weeks",
+    narrative:
+      "For four days Shivaji's men plundered Surat while the Mughal governor stayed shut inside the fort. Rich merchants lost their warehouses and many fled to the countryside with whatever they could carry. Weavers and dyers lost their cloth and their work, and boatmen stopped coming to the river ghats. When the raiders left, grain was scarce, and many poorer families had nothing to go back to.",
+    voice: 'They took the cloth I had dyed for a month. The merchant who owed me money has run away. What do I feed my children?',
+    voice_who: 'a dyer in Surat',
+    elsewhere: [
+      { place: 'Delhi', text: "Aurangzeb was furious at the loss of his richest port's wealth and soon sent a large army against Shivaji." },
+    ],
+  },
+  {
+    event_title: 'Battle of Plassey',
+    new_date: '1757-06-23',
+    event_place: 'Plassey',
+    event_lat: 23.8,
+    event_lng: 88.25,
+    headline: "Bengal's weavers got a new master",
+    narrative:
+      "The battle itself was short, and most villagers around Plassey only heard about it afterwards. But its effects reached homes all over Bengal. With Mir Jafar on the throne as the Company's ally, Company agents began forcing weavers to sell their cloth to them alone, at prices the Company set. Traders who had once sold freely to Dutch, French and Indian buyers watched their business close.",
+    voice: 'The gomastha came with a list. He wrote down how much cloth I must give him, and what he would pay. He did not ask me.',
+    voice_who: 'a weaver near Murshidabad',
+    elsewhere: [
+      { place: 'Murshidabad', text: "The Nawab's treasury was handed over to the Company and its officers, and the court's craftsmen and servants lost their patrons." },
+      { place: 'Calcutta', text: "The Company's town grew rich and crowded as money from all over Bengal flowed in." },
+    ],
+  },
+  {
+    event_title: 'Battle of Buxar',
+    new_date: '1764-10-22',
+    event_place: 'Buxar',
+    event_lat: 25.56,
+    event_lng: 83.98,
+    headline: 'Farmers now paid their taxes to the Company',
+    narrative:
+      "The defeat at Buxar led to the Company being granted the right to collect land revenue across Bengal, Bihar and Orissa. For farmers, the tax collector now answered to a trading company that wanted as much as it could get, as fast as it could. When the rains failed a few years later, these harsh demands helped turn a drought into the Bengal famine of 1770, in which millions died.",
+    voice: 'In a bad year the old zamindar would wait. The new collector does not wait.',
+    voice_who: 'a rice farmer in Bihar',
+    elsewhere: [
+      { place: 'Allahabad', text: 'The defeated emperor Shah Alam II stayed under Company protection here, and signed away the revenues of Bengal the next year.' },
+    ],
   },
 ]
 
 const toDate = (iso: string) => new Date(`${iso}T00:00:00`)
-const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)
 const shortDate = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 
 async function post(path: string, body?: unknown) {
@@ -99,23 +139,10 @@ async function post(path: string, body?: unknown) {
   return res.json()
 }
 
-/** A random starting life: a year, a town that existed then, and a trade. */
-function randomLife() {
-  const year = pick(START_YEARS)
-  return { year: String(year), home: pick(placesIn(year)).name, role: pick(ROLES) }
-}
-
 export default function App() {
-  const [first] = useState(randomLife)
-  const [name, setName] = useState('')
-  const [home, setHome] = useState<string | null>(first.home)
-  const [homeQuery, setHomeQuery] = useState(first.home)
-  const [year, setYear] = useState(first.year)
-  const [role, setRole] = useState(first.role)
-  const [editing, setEditing] = useState(false)
-
-  const [character, setCharacter] = useState<Character | null>(null)
-  const [playthroughId, setPlaythroughId] = useState('')
+  const [year, setYear] = useState(() => String(pick(START_YEARS)))
+  const [startYear, setStartYear] = useState<number | null>(null)
+  const [chronicleId, setChronicleId] = useState('')
   const [entries, setEntries] = useState<Entry[]>([])
   const [shown, setShown] = useState(-1) // index of the entry on the card; set when the map lands
   const [loading, setLoading] = useState(false)
@@ -123,9 +150,10 @@ export default function App() {
   const [endMessage, setEndMessage] = useState('')
   const [error, setError] = useState('')
 
-  const demo = playthroughId === 'demo'
-  const playing = character !== null
-  const homeCoord = home ? CITIES[home] : null
+  const demo = chronicleId === 'demo'
+  const playing = chronicleId !== ''
+  const yearNum = Number(year)
+  const yearOk = /^\d{4}$/.test(year.trim()) && yearNum >= MIN_YEAR && yearNum <= MAX_YEAR
 
   const mapEvents: MapEvent[] = useMemo(
     () =>
@@ -133,80 +161,39 @@ export default function App() {
         id: `${i}-${e.new_date}`,
         place: e.event_place || e.event_title,
         coord: locate(e.event_place, e.event_lat, e.event_lng),
+        spread: (e.elsewhere ?? []).map((s) => ({ place: s.place, coord: locate(s.place, s.lat, s.lng) })),
       })),
     [entries],
   )
 
   const onLanded = useCallback((i: number) => setShown(i), [])
 
-  const yearNum = Number(year)
-  const yearOk = /^\d{4}$/.test(year.trim()) && yearNum >= MIN_YEAR && yearNum <= MAX_YEAR
-  const towns = useMemo(() => placesIn(yearOk ? yearNum : 1600), [yearOk, yearNum])
-
-  function chooseHome(city: string) {
-    setHome(city)
-    setHomeQuery(city)
+  function reset(id: string, first: Entry[], from: number | null) {
+    setChronicleId(id)
+    setStartYear(from)
+    setEntries(first)
+    setShown(-1)
+    setFinished(false)
+    setEndMessage('')
     setError('')
-  }
-
-  function onHomeQuery(q: string) {
-    setHomeQuery(q)
-    const p = findPlace(q)
-    setHome(p && towns.includes(p) ? p.name : null)
-  }
-
-  function onYear(y: string) {
-    setYear(y)
-    const n = Number(y)
-    // If home did not exist in the new year, pick another town that did
-    if (/^\d{4}$/.test(y) && n >= MIN_YEAR && n <= MAX_YEAR && home) {
-      const p = findPlace(home)
-      if (p && !placesIn(n).includes(p)) chooseHome(pick(placesIn(n)).name)
-    }
-  }
-
-  function shuffle() {
-    const life = randomLife()
-    setYear(life.year)
-    setRole(life.role)
-    chooseHome(life.home)
   }
 
   async function start() {
-    if (!name.trim()) return setError('Write your name first.')
     if (!yearOk) return setError(`Pick a year between ${MIN_YEAR} and ${MAX_YEAR}.`)
-    if (!home) {
-      const p = findPlace(homeQuery)
-      setEditing(true)
-      return setError(p ? `${p.name} did not exist yet in ${year}${p.from ? ` (founded ${p.from})` : ''}.` : 'Pick a town from the list, or click one on the map.')
-    }
-    if (!role.trim()) return setError('Enter an occupation.')
     setError('')
     setLoading(true)
     try {
-      const data = await post('/playthroughs', { name: name.trim(), place: home, year: yearNum, role: role.trim() })
-      setCharacter(data.character_state)
-      setPlaythroughId(String(data.playthrough_id))
-      setEntries([])
-      setShown(-1)
-      setFinished(false)
+      const data = await post('/playthroughs', { year: yearNum })
+      reset(String(data.playthrough_id), [], yearNum)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create your character. Is the backend running?')
+      setError(err instanceof Error ? err.message : 'Could not start. Is the backend running?')
     } finally {
       setLoading(false)
     }
   }
 
   function startDemo() {
-    chooseHome('Agra')
-    setYear('1556')
-    setRole('Merchant')
-    setCharacter(DEMO_CHARACTER)
-    setPlaythroughId('demo')
-    setEntries([DEMO_ENTRIES[0]])
-    setShown(-1)
-    setFinished(false)
-    setError('')
+    reset('demo', [DEMO_ENTRIES[0]], DEMO_START)
   }
 
   async function next() {
@@ -217,25 +204,32 @@ export default function App() {
       if (demo) {
         await new Promise((r) => setTimeout(r, 700))
         const nextEntry = DEMO_ENTRIES[entries.length]
-        if (!nextEntry) setFinished(true)
-        else setEntries((prev) => [...prev, nextEntry])
+        if (nextEntry) setEntries((prev) => [...prev, nextEntry])
+        if (!DEMO_ENTRIES[entries.length + 1]) {
+          setEndMessage('That is the end of the sample. Start your own from any year.')
+          setFinished(true)
+        }
         return
       }
-      const data = await post(`/playthroughs/${playthroughId}/advance`)
+      const data = await post(`/playthroughs/${chronicleId}/advance`)
       if (data.finished) {
         setEndMessage(data.message || '')
         return setFinished(true)
       }
-      if (!data.narrative || !data.new_date) throw new Error('The server did not return a diary entry.')
+      if (!data.narrative || !data.new_date) throw new Error('The server did not return an entry.')
       setEntries((prev) => [
         ...prev,
         {
           event_title: data.event_title || 'A turning point',
-          narrative: data.narrative,
           new_date: data.new_date,
           event_place: data.event_place,
           event_lat: data.event_lat,
           event_lng: data.event_lng,
+          headline: data.headline,
+          narrative: data.narrative,
+          voice: data.voice,
+          voice_who: data.voice_who,
+          elsewhere: data.elsewhere ?? [],
         },
       ])
       if (data.final) {
@@ -249,13 +243,8 @@ export default function App() {
     }
   }
 
-  function newLife() {
-    setCharacter(null)
-    setPlaythroughId('')
-    setEntries([])
-    setShown(-1)
-    setFinished(false)
-    setError('')
+  function startOver() {
+    reset('', [], null)
   }
 
   // Space advances, unless you are typing in a field.
@@ -272,68 +261,39 @@ export default function App() {
   })
 
   const current = shown >= 0 ? entries[shown] : null
-  const currentCoord = shown >= 0 ? mapEvents[shown]?.coord : null
-  const km = current && currentCoord && homeCoord ? distanceKm(currentCoord, homeCoord) : null
-  const days = km != null ? newsDays(km) : null
   const animating = shown < entries.length - 1
+  const mapYear = current ? Number(current.new_date.slice(0, 4)) : startYear ?? (yearOk ? yearNum : 1600)
 
   return (
     <main className="layout">
       <section className="map-col">
         <div className="brand">Chronicle</div>
-        <MapView
-          home={home}
-          year={current ? Number(current.new_date.slice(0, 4)) : yearOk ? yearNum : 1600}
-          picking={!playing}
-          onPick={chooseHome}
-          events={mapEvents}
-          onLanded={onLanded}
-        />
+        <MapView year={mapYear} events={mapEvents} onLanded={onLanded} />
         <div className="legend mono">
-          <span><i className="swatch home" />where you live</span>
           <span><i className="swatch event" />where it happened</span>
+          <span><i className="swatch home" />where else it reached</span>
         </div>
       </section>
 
-      {!character ? (
+      {!playing ? (
         <section className="panel setup">
-          <div className="panel-top mono"><span>NEW LIFE</span></div>
-          <h1>What's your name?</h1>
-          <p className="lede">History happens somewhere else. You only hear about it when the news travels to you.</p>
+          <div className="panel-top mono"><span>A PEOPLE'S HISTORY OF INDIA</span></div>
+          <h1>What did history do to ordinary people?</h1>
+          <p className="lede">
+            Travel from any year to independence in 1947. At every turning point, see what happened to the people
+            who lived where it happened.
+          </p>
 
           <form onSubmit={(e) => { e.preventDefault(); start() }}>
             <label className="field">
-              <span className="mono">YOUR NAME</span>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Type your name" autoFocus maxLength={60} />
+              <span className="field-head mono">
+                START IN · {MIN_YEAR}–{MAX_YEAR}
+                <button type="button" className="link mono" onClick={() => { setYear(String(pick(START_YEARS))); setError('') }}>
+                  RANDOM YEAR
+                </button>
+              </span>
+              <input value={year} onChange={(e) => setYear(e.target.value)} inputMode="numeric" maxLength={4} />
             </label>
-
-            <div className="life mono">
-              <span>
-                {home ?? homeQuery ?? '—'} · {year} · {role}
-              </span>
-              <span className="life-actions">
-                <button type="button" className="link mono" onClick={shuffle}>SHUFFLE</button>
-                <button type="button" className="link mono" onClick={() => setEditing((v) => !v)}>{editing ? 'DONE' : 'CHANGE'}</button>
-              </span>
-            </div>
-
-            {editing && (
-              <div className="life-edit">
-                <label className="field">
-                  <span className="mono">HOME · search, or click a town on the map</span>
-                  <input value={homeQuery} onChange={(e) => onHomeQuery(e.target.value)} list="towns" placeholder="Agra, Madurai, Dhaka…" />
-                  <datalist id="towns">{towns.map((t) => <option key={t.name} value={t.name} />)}</datalist>
-                </label>
-                <label className="field">
-                  <span className="mono">YEAR · {MIN_YEAR}–{MAX_YEAR}</span>
-                  <input value={year} onChange={(e) => onYear(e.target.value)} inputMode="numeric" maxLength={4} />
-                </label>
-                <label className="field">
-                  <span className="mono">OCCUPATION</span>
-                  <input value={role} onChange={(e) => setRole(e.target.value)} placeholder="Merchant, soldier, scholar…" />
-                </label>
-              </div>
-            )}
 
             {error && (
               <div className="error-box" role="alert">
@@ -342,66 +302,67 @@ export default function App() {
             )}
 
             <button className="btn" type="submit" disabled={loading}>
-              {loading ? 'Creating your life…' : 'Begin'} <span>→</span>
+              {loading ? 'Starting…' : 'Begin'} <span>→</span>
             </button>
           </form>
+
           <div className="or mono"><span>OR</span></div>
           <button type="button" className="sample" onClick={startDemo}>
-            Try a sample life <span className="sample-arrow" aria-hidden="true">→</span>
+            Try a sample <span className="sample-arrow" aria-hidden="true">→</span>
           </button>
         </section>
       ) : (
         <section className="panel">
           <div className="panel-top mono">
             <span>
-              <b>{character.name.toUpperCase()}</b> · {character.occupation.toUpperCase()}
+              FROM <b>{startYear}</b> TO <b>1947</b>
             </span>
             <span className="panel-actions">
               {demo && <span className="tag">SAMPLE</span>}
-              {home?.toUpperCase()}
-              <button className="link mono" onClick={newLife}>NEW LIFE</button>
+              <button className="link mono" onClick={startOver}>START OVER</button>
             </span>
           </div>
-          <p className="traits">{character.personality_traits.join(' · ')}</p>
 
           {current ? (
             <article className="card" key={shown}>
-              {days != null ? (
-                <div className="lag">
-                  <span className="n">{days}</span>
-                  <span className="l">
-                    day{days > 1 ? 's' : ''} for the news to reach {home}
-                    {current.event_place ? ` from ${current.event_place}` : ''}
-                  </span>
-                </div>
-              ) : (
-                <div className="lag"><span className="n">{current.new_date.slice(0, 4)}</span></div>
-              )}
               <div className="when mono">
-                HAPPENED <b>{shortDate(toDate(current.new_date))}</b>
-                {days != null && km != null && (
-                  <>
-                    {' '}· YOU HEARD{' '}
-                    <b>{shortDate(addDays(toDate(current.new_date), days))}</b>
-                    {' '}· {Math.round(km)} KM
-                  </>
-                )}
+                {shortDate(toDate(current.new_date))}
+                {current.event_place ? ` · ${current.event_place.toUpperCase()}` : ''}
               </div>
-              <h1>{current.event_title}</h1>
+              <div className="event-name">{current.event_title}</div>
+              <h1>{current.headline || current.event_title}</h1>
               <p className="narr">{current.narrative}</p>
+
+              {current.voice && (
+                <blockquote className="voice">
+                  <p>“{current.voice}”</p>
+                  {current.voice_who && <span className="mono">{current.voice_who.toUpperCase()}</span>}
+                </blockquote>
+              )}
+
+              {!!current.elsewhere?.length && (
+                <div className="elsewhere">
+                  <span className="mono">ELSEWHERE</span>
+                  {current.elsewhere.map((e) => (
+                    <p key={e.place}>
+                      <b>{e.place}</b> {e.text}
+                    </p>
+                  ))}
+                </div>
+              )}
             </article>
           ) : (
             !loading && entries.length === 0 && (
               <article className="card empty">
-                <h1>Nothing has happened yet.</h1>
-                <p className="lede">Wait for the first news to reach {home}.</p>
+                <h1>It is {startYear}.</h1>
+                <p className="lede">Go to the first turning point and see who it touched.</p>
               </article>
             )
           )}
 
           {loading && (
             <div className="waiting">
-              <span className="pulse" /> Waiting for news to arrive… this can take up to a minute when the free AI models are busy.
+              <span className="pulse" /> Travelling to the next turning point… this can take up to a minute when the free AI models are busy.
             </div>
           )}
           {error && !loading && (
@@ -415,28 +376,26 @@ export default function App() {
             <div className="log">
               {[...entries].reverse().map((e, ri) => {
                 const i = entries.length - 1 - ri
-                const c = mapEvents[i]?.coord
-                const d = c && homeCoord ? newsDays(distanceKm(c, homeCoord)) : null
                 return (
                   <div className={`log-row${i === shown ? ' active' : ''}`} key={mapEvents[i].id}>
                     <span className="mono">{e.new_date.slice(0, 4)}</span>
                     <span>{e.event_title}</span>
-                    <span className="d">{d != null ? `+${d}d` : ''}</span>
+                    <span className="d">{e.event_place ?? ''}</span>
                   </div>
                 )
               })}
             </div>
           )}
 
-          {finished && <p className="end">{endMessage || 'No further events. Your story ends here.'}</p>}
+          {finished && <p className="end">{endMessage || 'No further events. The chronicle ends here.'}</p>}
 
           {finished ? (
-            <button className="btn" onClick={newLife} disabled={animating}>
-              Start a new life <span>→</span>
+            <button className="btn" onClick={startOver} disabled={animating}>
+              Start again <span>→</span>
             </button>
           ) : (
-            <button className="btn" onClick={next} disabled={loading || finished || animating}>
-              {loading ? 'Waiting…' : entries.length ? 'Wait for the next news' : 'Wait for the first news'}
+            <button className="btn" onClick={next} disabled={loading || animating}>
+              {loading ? 'Travelling…' : entries.length ? 'Next turning point' : 'First turning point'}
               <span className="kbd mono">SPACE</span>
             </button>
           )}
